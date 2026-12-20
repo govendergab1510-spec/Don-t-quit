@@ -1,0 +1,91 @@
+name: Build & Deploy Godot Web Game
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: 4.7.2-stable
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download & cache Godot + Export Templates
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/godot-bin
+            ~/.local/share/godot/export_templates
+          key: godot-${{ env.GODOT_VERSION }}-web
+
+      - name: Install Godot & Web export templates
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          BASE_URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}"
+          mkdir -p /tmp/godot-bin /tmp/godot-dl
+
+          curl -fsSL -o /tmp/godot-dl/godot.zip "${BASE_URL}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q /tmp/godot-dl/godot.zip -d /tmp/godot-bin
+          chmod +x /tmp/godot-bin/Godot_v${GODOT_VERSION}_linux.x86_64
+
+          curl -fsSL -o /tmp/godot-dl/templates.tpz "${BASE_URL}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          unzip -q /tmp/godot-dl/templates.tpz -d /tmp/godot-dl/tpl
+          TEMPLATE_VER=$(tr -d '\r\n' < /tmp/godot-dl/tpl/templates/version.txt)
+          mkdir -p "${HOME}/.local/share/godot/export_templates/${TEMPLATE_VER}"
+          mv /tmp/godot-dl/tpl/templates/* "${HOME}/.local/share/godot/export_templates/${TEMPLATE_VER}/"
+          rm -rf /tmp/godot-dl
+
+      - name: Expose Godot binary
+        run: sudo ln -sf "/tmp/godot-bin/Godot_v${GODOT_VERSION}_linux.x86_64" /usr/local/bin/godot
+
+      - name: Import assets (pre-heat .godot cache)
+        run: godot --headless --path . --import
+
+      - name: Export HTML5 build (index.html)
+        run: |
+          set -euo pipefail
+          mkdir -p build/web
+          godot --headless --path . --export-release "Web" build/web/index.html
+          ls -lh build/web/
+          test -f build/web/index.html
+
+      - name: Upload downloadable build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-build-index-html
+          path: build/web
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
